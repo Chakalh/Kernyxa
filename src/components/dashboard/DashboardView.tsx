@@ -68,14 +68,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             Vue synthétique multi-OS, progression par référentiel et suivi des dérogations arrivant à échéance.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate('frameworks')}
-          className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 whitespace-nowrap shrink-0"
-        >
-          Gérer les référentiels
-          <ArrowRight className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => onNavigate('scan')}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#111720] dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+          >
+            Analyser ce système
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('frameworks')}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 whitespace-nowrap"
+          >
+            Gérer les référentiels
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Top KPI strip */}
@@ -95,7 +104,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {hosts.length}
           </div>
           <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            Linux, Windows Server, macOS, Docker
+            Linux, Windows, macOS, Android, iOS, Docker
           </div>
         </div>
         <div className="bg-white p-5 dark:bg-[#111720]">

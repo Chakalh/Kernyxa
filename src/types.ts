@@ -5,6 +5,8 @@ export type OsTargetId =
   | 'windows-client'
   | 'windows-server'
   | 'macos'
+  | 'android'
+  | 'ios'
   | 'containers';
 
 export type FrameworkFamily = 'CIS' | 'ANSSI' | 'NIST' | 'DISA_STIG' | 'CUSTOM';
@@ -32,9 +34,9 @@ export interface OsTargetDef {
   id: OsTargetId;
   label: string;
   shortLabel: string;
-  family: 'Linux' | 'Windows' | 'macOS' | 'Conteneurs';
+  family: 'Linux' | 'Windows' | 'macOS' | 'Mobile' | 'Conteneurs';
   description: string;
-  defaultShell: 'bash' | 'powershell';
+  defaultShell: 'bash' | 'powershell' | 'adb' | 'mobileconfig';
 }
 
 export interface SecurityFramework {
@@ -90,7 +92,7 @@ export interface ManagedHost {
   hostname: string;
   osTarget: OsTargetId;
   osVersion: string;
-  connectionType: 'local' | 'ssh' | 'winrm';
+  connectionType: 'local' | 'ssh' | 'winrm' | 'adb' | 'mdm';
   sshUser?: string;
   sshPort?: number;
   keyringAlias?: string;
@@ -161,6 +163,7 @@ export interface AppSettings {
 export type NavSection =
   | 'frameworks'
   | 'dashboard'
+  | 'scan'
   | 'scripts'
   | 'execution'
   | 'audit'

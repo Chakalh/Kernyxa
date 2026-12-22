@@ -191,4 +191,52 @@ rules:
     status: compliant
 `,
   },
+  {
+    id: 'tpl-mobile-android-ios-yaml',
+    label: 'Android & iOS Mobiles (YAML)',
+    format: 'yaml',
+    description: '2 règles prêtes à importer pour Android (ADB) et iOS/iPadOS (.mobileconfig).',
+    content: `framework:
+  code: ANSSI-MOB-2026
+  name: ANSSI — Terminaux Nomades Android & iOS
+  family: ANSSI
+  version: "1.2"
+  publisher: ANSSI
+  description: Recommandations de durcissement pour flotte mobile professionnelle gérée.
+  defaultOsTargets:
+    - android
+    - ios
+rules:
+  - code: MOB-AND-BT01
+    title: Désactiver le scan Bluetooth permanent en arrière-plan
+    category: Pare-feu & Réseau
+    criticality: medium
+    osTargets:
+      - android
+    description: Limite la détection passive de balises Bluetooth et réduit la surface radio.
+    riskDescription: Facilite le pistage physique et l'exploitation de piles Bluetooth vulnérables.
+    potentialImpact: Aucun sur les périphériques audio appairés manuellement.
+    applyCommand: "adb shell settings put global ble_scan_always_enabled 0"
+    verifyCommand: "adb shell settings get global ble_scan_always_enabled"
+    rollbackCommand: "adb shell settings put global ble_scan_always_enabled 1"
+    expectedValue: "0"
+    configPath: Settings.Global.ble_scan_always_enabled
+    status: non_compliant
+  - code: MOB-IOS-ICLOUD
+    title: Interdire la sauvegarde iCloud non chiffrée et le partage AirDrop ouvert
+    category: Système de fichiers & Chiffrement
+    criticality: high
+    osTargets:
+      - ios
+    description: Empêche la fuite de données professionnelles via les sauvegardes cloud grand public et AirDrop.
+    riskDescription: Exposition de documents internes hors du périmètre supervisé.
+    potentialImpact: Les sauvegardes locales doivent être chiffrées via MDM ou Finder.
+    applyCommand: "mobileconfig: com.apple.applicationaccess { allowCloudBackup: false, allowAirDrop: false }"
+    verifyCommand: "cfgutil get-profiles | grep -E 'allowCloudBackup|allowAirDrop'"
+    rollbackCommand: "mdm-remove-payload --identifier fr.kernyxa.ios.cloud"
+    expectedValue: "allowCloudBackup = false, allowAirDrop = false"
+    configPath: "Payload: com.apple.applicationaccess"
+    status: not_assessed
+`,
+  },
 ];

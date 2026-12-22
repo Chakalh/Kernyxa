@@ -57,6 +57,22 @@ export const OS_TARGETS: OsTargetDef[] = [
     defaultShell: 'bash',
   },
   {
+    id: 'android',
+    label: 'Android',
+    shortLabel: 'Android',
+    family: 'Mobile',
+    description: 'Android 13 / 14 / 15, Enterprise & profils durcis (ADB / DPC)',
+    defaultShell: 'adb',
+  },
+  {
+    id: 'ios',
+    label: 'iOS / iPadOS',
+    shortLabel: 'iOS',
+    family: 'Mobile',
+    description: 'iOS 17 / 18 & iPadOS supervisés (MDM / .mobileconfig)',
+    defaultShell: 'mobileconfig',
+  },
+  {
     id: 'containers',
     label: 'Conteneurs (Docker / OCI)',
     shortLabel: 'Conteneurs',

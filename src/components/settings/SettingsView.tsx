@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   Moon,
   RotateCcw,
   Sun,
@@ -13,6 +14,7 @@ interface SettingsViewProps {
   settings: AppSettings;
   onUpdateSettings: (next: AppSettings) => void;
   onResetSampleData: () => Promise<void>;
+  onOpenInstallModal?: () => void;
 }
 
 const TAURI_TREE = `kernyxa/
@@ -42,6 +44,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   onUpdateSettings,
   onResetSampleData,
+  onOpenInstallModal,
 }) => {
   const [ollamaTestResult, setOllamaTestResult] = useState<{
     ok: boolean;
@@ -291,9 +294,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Tauri v2 Architecture & Build instructions */}
       <section className="rounded-lg border border-slate-200 bg-white p-5 space-y-4 dark:border-slate-800 dark:bg-[#111720]">
-        <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-          <Terminal className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-          Arborescence & compilation native Tauri v2 (Rust)
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <Terminal className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+            Arborescence & compilation native Tauri v2 (Rust)
+          </div>
+          {onOpenInstallModal && (
+            <button
+              type="button"
+              onClick={onOpenInstallModal}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700 whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Installation multi-plateformes
+            </button>
+          )}
         </div>
         <p className="text-xs text-slate-600 dark:text-slate-400">
           Les fichiers backend Rust complets (<span className="font-mono">src-tauri/</span> : commandes IPC, SQLite chiffrable, exécution contrôlée, snapshots SHA-256, journal append-only et client Ollama localhost) sont inclus dans le dépôt pour générer les paquets installables multi-OS.

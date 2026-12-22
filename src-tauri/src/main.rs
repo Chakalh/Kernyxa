@@ -5,6 +5,7 @@ mod db;
 mod executor;
 mod ollama;
 mod snapshot;
+mod sysinfo;
 
 use std::sync::Mutex;
 use tauri::State;
@@ -71,6 +72,11 @@ async fn explain_rule_with_ollama(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn inspect_local_system() -> Result<sysinfo::NativeSystemReport, String> {
+    Ok(sysinfo::inspect_local())
+}
+
 fn main() {
     let conn = db::init_local_db().expect("Impossible d'initialiser la base SQLite locale");
     tauri::Builder::default()
@@ -80,6 +86,7 @@ fn main() {
             create_config_snapshot,
             execute_controlled_command,
             explain_rule_with_ollama,
+            inspect_local_system,
         ])
         .run(tauri::generate_context!())
         .expect("Erreur au démarrage de Kernyxa");

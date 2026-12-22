@@ -72,6 +72,22 @@ function normalizeOsTargets(raw: unknown, fallback: OsTargetId[]): OsTargetId[] 
     else if (s.includes('server') && s.includes('win')) matched.add('windows-server');
     else if (s.includes('win')) matched.add('windows-client');
     else if (s.includes('mac') || s.includes('darwin')) matched.add('macos');
+    else if (
+      s.includes('android') ||
+      s.includes('aosp') ||
+      s.includes('pixel') ||
+      s.includes('graphene') ||
+      s.includes('adb')
+    )
+      matched.add('android');
+    else if (
+      s.includes('ios') ||
+      s.includes('ipados') ||
+      s.includes('iphone') ||
+      s.includes('ipad') ||
+      s.includes('mobileconfig')
+    )
+      matched.add('ios');
     else if (s.includes('docker') || s.includes('container') || s.includes('conteneur') || s.includes('k8s'))
       matched.add('containers');
   }

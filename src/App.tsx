@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Download,
   FileCheck2,
   Keyboard,
   LayoutDashboard,
   Menu,
   Moon,
   PlayCircle,
+  ScanSearch,
   ScrollText,
   Settings,
   Shield,
@@ -17,9 +19,14 @@ import { AuditView } from './components/audit/AuditView';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { ExecutionView } from './components/execution/ExecutionView';
 import { FrameworksView } from './components/frameworks/FrameworksView';
+import { InstallModal } from './components/install/InstallModal';
+import { SystemScanView } from './components/scan/SystemScanView';
 import { ScriptsView } from './components/scripts/ScriptsView';
 import { SettingsView } from './components/settings/SettingsView';
 import { OS_TARGET_MAP } from './data/catalog';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import type { SystemScanReport } from './utils/systemScanner';
 import type {
   AppSettings,
   AppState,
@@ -43,6 +50,7 @@ import {
 const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'frameworks', label: 'Référentiels', icon: FileCheck2 },
   { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
+  { id: 'scan', label: 'Analyse locale', icon: ScanSearch },
   { id: 'scripts', label: 'Scripts', icon: Terminal },
   { id: 'execution', label: 'Exécution', icon: PlayCircle },
   { id: 'audit', label: 'Audit & rapports', icon: ScrollText },
@@ -56,7 +64,16 @@ export default function App() {
   const [preselectedExecRuleId, setPreselectedExecRuleId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const isOnline = useOnlineStatus();
+  const {
+    isInstallable: isPWAInstallable,
+    isInstalled: isPWAInstalled,
+    isIOS,
+    platform: detectedPlatform,
+    install: triggerPWAInstall,
+  } = usePWAInstall();
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -114,6 +131,7 @@ export default function App() {
 
       if (e.key === 'Escape') {
         setShortcutsOpen(false);
+        setInstallModalOpen(false);
         setMobileNavOpen(false);
         return;
       }
@@ -124,10 +142,11 @@ export default function App() {
         setShortcutsOpen((v) => !v);
       } else if (e.key === '1') setSection('frameworks');
       else if (e.key === '2') setSection('dashboard');
-      else if (e.key === '3') setSection('scripts');
-      else if (e.key === '4') setSection('execution');
-      else if (e.key === '5') setSection('audit');
-      else if (e.key === '6') setSection('settings');
+      else if (e.key === '3') setSection('scan');
+      else if (e.key === '4') setSection('scripts');
+      else if (e.key === '5') setSection('execution');
+      else if (e.key === '6') setSection('audit');
+      else if (e.key === '7') setSection('settings');
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -531,6 +550,30 @@ export default function App() {
     showToast(`Snapshot « ${snap.label} » restauré.`);
   };
 
+  const handleRecordScanAudit = async (report: SystemScanReport, matchingRuleCount: number) => {
+    if (!state) return;
+    const warnCount = report.checks.filter((c) => c.status === 'warn').length;
+    const logs = await appendAudit(state, {
+      timestamp: report.timestamp,
+      actor: state.settings.operatorName,
+      target: `${report.hostname} (${report.osLabel})`,
+      ruleCode: 'LOCAL-SCAN',
+      frameworkCode: 'DIAG',
+      action: `Analyse du système local (${report.source === 'tauri-native' ? 'IPC Rust natif' : 'API navigateur'})`,
+      command:
+        report.source === 'tauri-native'
+          ? 'invoke("inspect_local_system")'
+          : 'runLocalSystemScan()',
+      stdout: `OS cible: ${report.detectedOsTarget} · ${matchingRuleCount} règle(s) associée(s) · ${warnCount} point(s) d’attention`,
+      stderr: '',
+      result: warnCount > 0 ? 'non_compliant' : 'compliant',
+      beforeState: report.runtimeMode,
+      afterState: `${report.checks.length} contrôles analysés`,
+    });
+    setState({ ...state, auditLogs: logs });
+    showToast(`Analyse locale terminée (${report.osLabel}).`);
+  };
+
   const handleUpdateSettings = (nextSettings: AppSettings) => {
     if (!state) return;
     setState({ ...state, settings: nextSettings });
@@ -662,6 +705,16 @@ export default function App() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setInstallModalOpen(true)}
+              aria-label="Installer Kernyxa sur plusieurs plateformes"
+              title="Installer Kernyxa (Web/PWA, Windows, macOS, Linux, Mobile)"
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition-colors hover:bg-blue-700 whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5 shrink-0" />
+              <span>Installer</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShortcutsOpen(true)}
               aria-label="Raccourcis clavier"
               title="Raccourcis clavier (?)"
@@ -731,6 +784,16 @@ export default function App() {
             />
           )}
 
+          {section === 'scan' && (
+            <SystemScanView
+              rules={state.rules}
+              onRecordScanAudit={handleRecordScanAudit}
+              onQueueRulesForScripts={handleBulkAddToScriptQueue}
+              onNavigate={setSection}
+              onOpenInstallModal={() => setInstallModalOpen(true)}
+            />
+          )}
+
           {section === 'scripts' && (
             <ScriptsView
               rules={state.rules}
@@ -773,10 +836,22 @@ export default function App() {
               settings={state.settings}
               onUpdateSettings={handleUpdateSettings}
               onResetSampleData={handleResetSampleData}
+              onOpenInstallModal={() => setInstallModalOpen(true)}
             />
           )}
         </main>
       </div>
+
+      {/* Offline banner (shown only when connectivity is lost) */}
+      {!isOnline && (
+        <div
+          role="status"
+          className="fixed bottom-5 left-5 z-50 flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-600 px-3.5 py-2 text-xs font-medium text-white shadow-lg"
+        >
+          <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
+          Mode hors ligne — les données locales restent disponibles.
+        </div>
+      )}
 
       {/* Subtle transient toast */}
       {toast && (
@@ -815,7 +890,7 @@ export default function App() {
             <dl className="space-y-2 text-xs">
               {[
                 ['Ctrl / ⌘ + K', 'Rechercher une règle'],
-                ['1 – 6', 'Changer de module'],
+                ['1 – 7', 'Changer de module'],
                 ['?', 'Afficher cette aide'],
                 ['Échap', 'Fermer les fenêtres'],
               ].map(([k, v]) => (
@@ -830,6 +905,18 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Multi-platform install modal */}
+      <InstallModal
+        open={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        detectedPlatform={detectedPlatform}
+        isPWAInstallable={isPWAInstallable}
+        isPWAInstalled={isPWAInstalled}
+        isIOS={isIOS}
+        onTriggerPWAInstall={triggerPWAInstall}
+        onNotify={showToast}
+      />
     </div>
   );
 }

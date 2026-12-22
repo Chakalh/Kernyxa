@@ -53,11 +53,18 @@ export const ScriptsView: React.FC<ScriptsViewProps> = ({
   };
 
   const handleDownload = () => {
-    const ext = format === 'bash' ? 'sh' : format === 'powershell' ? 'ps1' : 'yml';
+    const ext =
+      format === 'bash' || format === 'adb'
+        ? 'sh'
+        : format === 'powershell'
+          ? 'ps1'
+          : format === 'mobileconfig'
+            ? 'mobileconfig'
+            : 'yml';
     triggerFileDownload(
       generatedCode,
       `kernyxa-${format}-${dryRun ? 'dryrun' : 'apply'}.${ext}`,
-      'text/plain',
+      format === 'mobileconfig' ? 'application/x-apple-aspen-config' : 'text/plain',
     );
   };
 
@@ -69,7 +76,7 @@ export const ScriptsView: React.FC<ScriptsViewProps> = ({
             Assistant & générateur de scripts
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Assemblez vos contrôles en scripts prêts à l’emploi (Bash, PowerShell, Ansible) avec mode simulation dry-run.
+            Assemblez vos contrôles en scripts prêts à l’emploi (Bash, PowerShell, Ansible, ADB Android, profil iOS .mobileconfig) avec mode simulation dry-run.
           </p>
         </div>
 
@@ -137,12 +144,14 @@ export const ScriptsView: React.FC<ScriptsViewProps> = ({
         {/* Code generator panel */}
         <section className="xl:col-span-7 flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111720]">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-            <div className="flex items-center rounded-md bg-slate-100 p-1 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center rounded-md bg-slate-100 p-1 dark:bg-slate-900">
               {(
                 [
                   { id: 'bash', label: 'Bash' },
                   { id: 'powershell', label: 'PowerShell' },
                   { id: 'ansible', label: 'Ansible YAML' },
+                  { id: 'adb', label: 'ADB (Android)' },
+                  { id: 'mobileconfig', label: 'iOS (.mobileconfig)' },
                 ] as { id: ScriptFormat; label: string }[]
               ).map((tab) => (
                 <button

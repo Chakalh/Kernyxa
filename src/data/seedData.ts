@@ -59,6 +59,19 @@ export const SEED_FRAMEWORKS: SecurityFramework[] = [
     sourceFormat: 'built-in',
     updatedAt: '2026-09-19',
   },
+  {
+    id: 'fw-mobile-cis-anssi',
+    code: 'CIS-MOB-1.0',
+    name: 'CIS & ANSSI — Durcissement Android & iOS',
+    family: 'CIS',
+    version: '1.0',
+    publisher: 'CIS / ANSSI (Profils mobiles)',
+    description:
+      'Contrôles de durcissement pour terminaux mobiles Android Enterprise (ADB / Device Policy Controller) et iOS/iPadOS supervisés (MDM / .mobileconfig).',
+    defaultOsTargets: ['android', 'ios'],
+    sourceFormat: 'built-in',
+    updatedAt: '2026-12-10',
+  },
 ];
 
 export const SEED_RULES: SecurityRule[] = [
@@ -489,6 +502,225 @@ export const SEED_RULES: SecurityRule[] = [
     lastObservedValue: '0',
     references: ['DISA STIG Windows Server V3R2'],
   },
+
+  // Android (ADB / Device Policy Controller)
+  {
+    id: 'rule-and-unknown-sources',
+    code: 'AND-SEC-01',
+    frameworkId: 'fw-mobile-cis-anssi',
+    title: 'Bloquer l’installation d’applications depuis des sources inconnues',
+    category: 'Politique système',
+    criticality: 'critical',
+    osTargets: ['android'],
+    description:
+      'Interdit le sideloading d’APK non vérifiés hors magasin géré (Play Protect / Managed Google Play) afin de réduire le risque de malwares mobiles.',
+    riskDescription:
+      'Une application installée hors store échappe à l’analyse automatisée et peut exploiter des permissions abusives (accessibilité, SMS, superposition).',
+    potentialImpact:
+      'Les déploiements internes d’APK devront passer par le MDM / Managed Google Play privé.',
+    applyCommand:
+      'adb shell settings put secure install_non_market_apps 0 && adb shell settings put global package_verifier_enable 1',
+    verifyCommand:
+      'adb shell settings get secure install_non_market_apps && adb shell settings get global package_verifier_enable',
+    rollbackCommand:
+      'adb shell settings put secure install_non_market_apps 1',
+    expectedValue: '0 / 1 (Play Protect actif)',
+    configPath: 'Settings.Secure.install_non_market_apps',
+    status: 'compliant',
+    lastCheckedAt: '2026-12-21T10:15:00Z',
+    lastObservedValue: '0 / 1',
+    references: ['CIS Android Benchmark', 'ANSSI Recommandations Nomades'],
+  },
+  {
+    id: 'rule-and-adb-disable',
+    code: 'AND-SEC-02',
+    frameworkId: 'fw-mobile-cis-anssi',
+    title: 'Désactiver le débogage USB (ADB) et les options développeur',
+    category: 'Accès & SSH',
+    criticality: 'critical',
+    osTargets: ['android'],
+    description:
+      'Coupe l’interface ADB et masque les options développeur une fois le provisionnement initial terminé pour prévenir toute extraction physique ou injection de commandes.',
+    riskDescription:
+      'Un port USB avec débogage actif permet d’extraire des données applicatives et d’installer des paquets silencieux en cas d’accès physique au terminal.',
+    potentialImpact:
+      'Appliquer en dernière étape : coupe la session ADB courante. Une réactivation manuelle ou via MDM sera nécessaire pour tout audit ultérieur.',
+    applyCommand:
+      'adb shell settings put global adb_enabled 0 && adb shell settings put global development_settings_enabled 0',
+    verifyCommand:
+      'adb shell settings get global adb_enabled && adb shell settings get global development_settings_enabled',
+    rollbackCommand:
+      'echo "Réactivation manuelle requise depuis Paramètres > Options développeur (ou stratégie MDM)"',
+    expectedValue: '0 / 0',
+    configPath: 'Settings.Global.adb_enabled',
+    status: 'non_compliant',
+    lastCheckedAt: '2026-12-21T10:16:00Z',
+    lastObservedValue: '1 / 1',
+    destructive: true,
+    references: ['CIS Android 1.2', 'ANSSI Recommandations Mobiles'],
+  },
+  {
+    id: 'rule-and-private-dns',
+    code: 'AND-SEC-03',
+    frameworkId: 'fw-mobile-cis-anssi',
+    title: 'Activer le DNS privé chiffré (DNS-over-TLS)',
+    category: 'Pare-feu & Réseau',
+    criticality: 'high',
+    osTargets: ['android'],
+    description:
+      'Force l’ensemble des résolutions DNS Android à transiter via TLS (port 853) vers un résolveur sécurisé de confiance (ex. Quad9 ou résolveur interne).',
+    riskDescription:
+      'Sur des réseaux Wi-Fi publics ou cellulaires hostiles, le DNS en clair expose l’historique de navigation et facilite l’usurpation de domaines.',
+    potentialImpact:
+      'Les portails captifs Wi-Fi peuvent parfois nécessiter une désactivation temporaire du DNS privé lors de l’authentification initiale.',
+    applyCommand:
+      'adb shell settings put global private_dns_mode hostname && adb shell settings put global private_dns_specifier dns.quad9.net',
+    verifyCommand:
+      'adb shell settings get global private_dns_mode && adb shell settings get global private_dns_specifier',
+    rollbackCommand:
+      'adb shell settings put global private_dns_mode opportunistic',
+    expectedValue: 'hostname / dns.quad9.net',
+    configPath: 'Settings.Global.private_dns_mode',
+    status: 'partial',
+    lastCheckedAt: '2026-12-21T10:17:00Z',
+    lastObservedValue: 'opportunistic',
+    references: ['ANSSI DNS chiffré', 'NIST SC-8'],
+  },
+  {
+    id: 'rule-and-encryption-lock',
+    code: 'AND-SEC-04',
+    frameworkId: 'fw-mobile-cis-anssi',
+    title: 'Vérifier le chiffrement matériel et limiter le délai d’écran à 2 min',
+    category: 'Système de fichiers & Chiffrement',
+    criticality: 'high',
+    osTargets: ['android'],
+    description:
+      'S’assure que le chiffrement basé sur les fichiers (FBE) est actif au repos et réduit le délai d’extinction automatique de l’écran à 120 secondes.',
+    riskDescription:
+      'Un délai de verrouillage trop long expose une session ouverte en cas de vol ou d’oubli temporaire du smartphone.',
+    potentialImpact:
+      'Confort utilisateur légèrement réduit lors de la lecture prolongée sans interaction.',
+    applyCommand:
+      'adb shell settings put system screen_off_timeout 120000 && adb shell getprop ro.crypto.state',
+    verifyCommand:
+      'adb shell settings get system screen_off_timeout && adb shell getprop ro.crypto.state',
+    rollbackCommand:
+      'adb shell settings put system screen_off_timeout 300000',
+    expectedValue: '120000 / encrypted',
+    configPath: 'Settings.System.screen_off_timeout',
+    status: 'compliant',
+    lastCheckedAt: '2026-12-21T10:18:00Z',
+    lastObservedValue: '120000 / encrypted',
+    references: ['CIS Android 1.8', 'NIST SC-28'],
+  },
+
+  // iOS / iPadOS (MDM / .mobileconfig)
+  {
+    id: 'rule-ios-passcode',
+    code: 'IOS-SEC-01',
+    frameworkId: 'fw-mobile-cis-anssi',
+    title: 'Imposer un code complexe (≥ 8 caractères) et verrouillage automatique',
+    category: 'Comptes & Authentification',
+    criticality: 'critical',
+    osTargets: ['ios'],
+    description:
+      'Déploie une stratégie passcode MDM (com.apple.mobiledevice.passwordpolicy) interdisant les codes simples, exigeant 8 caractères minimum et un effacement après 10 échecs.',
+    riskDescription:
+      'Un code à 4 chiffres ou séquentiel peut être deviné rapidement en cas de perte ou de vol physique de l’iPhone/iPad.',
+    potentialImpact:
+      'Les utilisateurs devront mettre à jour leur code de déverrouillage lors de la réception du profil MDM.',
+    applyCommand:
+      'mobileconfig: com.apple.mobiledevice.passwordpolicy { forcePIN: true, allowSimple: false, minLength: 8, maxInactivity: 2, maxFailedAttempts: 10 }',
+    verifyCommand:
+      'cfgutil get-profiles | grep -i "passwordpolicy" # ou vérification conformité console MDM',
+    rollbackCommand:
+      'mdm-remove-payload --identifier fr.kernyxa.ios.passwordpolicy',
+    expectedValue: 'minLength >= 8, allowSimple = false',
+    configPath: 'Payload: com.apple.mobiledevice.passwordpolicy',
+    status: 'compliant',
+    lastCheckedAt: '2026-12-21T11:00:00Z',
+    lastObservedValue: 'minLength=8, maxInactivity=2',
+    references: ['CIS Apple iOS 17/18 Benchmark', 'ANSSI Mobiles'],
+  },
+  {
+    id: 'rule-ios-app-trust',
+    code: 'IOS-SEC-02',
+    frameworkId: 'fw-mobile-cis-anssi',
+    title: 'Interdire la confiance aux apps entreprise non signées et certificats TLS douteux',
+    category: 'Politique système',
+    criticality: 'high',
+    osTargets: ['ios'],
+    description:
+      'Désactive l’acceptation manuelle des développeurs entreprise non managés et bloque les invites de contournement TLS invalides dans Safari et les apps.',
+    riskDescription:
+      'Les attaques par ingénierie sociale incitent les utilisateurs à installer des profils d’entreprise malveillants ou des certificats racines de suivi.',
+    potentialImpact:
+      'Les applications internes distribuées hors App Store doivent obligatoirement être signées et poussées par le MDM.',
+    applyCommand:
+      'mobileconfig: com.apple.applicationaccess { allowEnterpriseAppTrust: false, allowUntrustedTLSPrompt: false, forceEncryptedBackup: true }',
+    verifyCommand:
+      'cfgutil get-profiles | grep -E "allowEnterpriseAppTrust|allowUntrustedTLSPrompt"',
+    rollbackCommand:
+      'mdm-remove-payload --identifier fr.kernyxa.ios.applicationaccess',
+    expectedValue: 'allowEnterpriseAppTrust = false',
+    configPath: 'Payload: com.apple.applicationaccess',
+    status: 'non_compliant',
+    lastCheckedAt: '2026-12-21T11:02:00Z',
+    lastObservedValue: 'non imposé par profil',
+    references: ['CIS Apple iOS Benchmark', 'DISA STIG Apple iOS'],
+  },
+  {
+    id: 'rule-ios-usb-restricted',
+    code: 'IOS-SEC-03',
+    frameworkId: 'fw-mobile-cis-anssi',
+    title: 'Verrouiller l’accès aux accessoires USB en mode verrouillé',
+    category: 'Accès & SSH',
+    criticality: 'high',
+    osTargets: ['ios'],
+    description:
+      'Empêche tout périphérique USB de données (boîtiers d’extraction forensique, hubs malveillants) de communiquer avec un iPhone/iPad supervisé tant qu’il n’est pas déverrouillé.',
+    riskDescription:
+      'Réduit fortement les attaques physiques par exploitation USB (juice jacking, force brute matérielle) sur appareils perdus ou saisis.',
+    potentialImpact:
+      'La charge électrique reste fonctionnelle. Les accessoires de données filaires exigent un déverrouillage préalable.',
+    applyCommand:
+      'mobileconfig: com.apple.applicationaccess { allowUSBRestrictedMode: false }',
+    verifyCommand:
+      'mdm-audit --device-supervision --check allowUSBRestrictedMode',
+    rollbackCommand:
+      'mobileconfig: com.apple.applicationaccess { allowUSBRestrictedMode: true }',
+    expectedValue: 'allowUSBRestrictedMode = false',
+    configPath: 'Payload: com.apple.applicationaccess',
+    status: 'non_compliant',
+    lastCheckedAt: '2026-12-21T11:04:00Z',
+    lastObservedValue: 'accès USB autorisé',
+    references: ['DISA STIG iOS', 'CIS iOS 3.2'],
+  },
+  {
+    id: 'rule-ios-telemetry-updates',
+    code: 'IOS-SEC-04',
+    frameworkId: 'fw-mobile-cis-anssi',
+    title: 'Désactiver la télémétrie diagnostic et forcer l’heure réseau automatique',
+    category: 'Audit & Journalisation',
+    criticality: 'medium',
+    osTargets: ['ios'],
+    description:
+      'Empêche l’envoi automatique de journaux de diagnostic vers des tiers et impose la synchronisation horaire automatique pour fiabiliser les certificats TLS et journaux d’audit.',
+    riskDescription:
+      'Une dérive d’horloge invalide les journaux de sécurité et la vérification OCSP/TLS. La télémétrie non maîtrisée peut exposer des métadonnées internes.',
+    potentialImpact:
+      'Aucun impact sur l’usage quotidien ni sur les mises à jour de sécurité iOS.',
+    applyCommand:
+      'mobileconfig: com.apple.applicationaccess { allowDiagnosticSubmission: false, forceAutomaticDateAndTime: true }',
+    verifyCommand:
+      'mdm-audit --check allowDiagnosticSubmission,forceAutomaticDateAndTime',
+    rollbackCommand:
+      'mdm-remove-payload --identifier fr.kernyxa.ios.telemetry',
+    expectedValue: 'diagnostics = false, autoDate = true',
+    configPath: 'Payload: com.apple.applicationaccess',
+    status: 'not_assessed',
+    references: ['ANSSI Mobiles', 'NIST AU-8'],
+  },
 ];
 
 export const SEED_HOSTS: ManagedHost[] = [
@@ -552,6 +784,28 @@ export const SEED_HOSTS: ManagedHost[] = [
     keyringAlias: 'keychain://kernyxa/docker-lab',
     lastScanAt: '2026-12-19T16:40:00Z',
     environment: 'Lab',
+  },
+  {
+    id: 'host-android-pixel',
+    name: 'pixel-sec-01',
+    hostname: 'usb://adb/38121FDJH001A',
+    osTarget: 'android',
+    osVersion: 'Android 15 · Pixel 8 Pro',
+    connectionType: 'adb',
+    keyringAlias: 'keychain://kernyxa/adb-pixel-sec-01',
+    lastScanAt: '2026-12-21T10:18:00Z',
+    environment: 'Poste admin',
+  },
+  {
+    id: 'host-ios-iphone',
+    name: 'iphone-dir-01',
+    hostname: 'mdm://supervise/FR-DIR-042',
+    osTarget: 'ios',
+    osVersion: 'iOS 18.2 · supervisé MDM',
+    connectionType: 'mdm',
+    keyringAlias: 'keychain://kernyxa/mdm-apple-cert',
+    lastScanAt: '2026-12-21T11:04:00Z',
+    environment: 'Production',
   },
 ];
 
@@ -617,6 +871,45 @@ allowsignedenabled = 1`,
 stealthenabled = 1
 allowsignedenabled = 1`,
   },
+  {
+    id: 'snap-004',
+    hostId: 'host-android-pixel',
+    hostName: 'pixel-sec-01',
+    osTarget: 'android',
+    label: 'Durcissement DNS privé & Sources (AND-SEC-01/03)',
+    createdAt: '2026-12-21T10:17:30Z',
+    filePath: 'Settings.Global / Settings.Secure',
+    sha256: 'c4f9b7e2018a6d3f5e4c2b1a9f0e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2910',
+    ruleIds: ['rule-and-unknown-sources', 'rule-and-private-dns'],
+    beforeContent: `install_non_market_apps = 1
+package_verifier_enable = 1
+private_dns_mode = opportunistic
+adb_enabled = 1`,
+    afterContent: `install_non_market_apps = 0
+package_verifier_enable = 1
+private_dns_mode = hostname
+private_dns_specifier = dns.quad9.net
+adb_enabled = 0`,
+  },
+  {
+    id: 'snap-005',
+    hostId: 'host-ios-iphone',
+    hostName: 'iphone-dir-01',
+    osTarget: 'ios',
+    label: 'Profil MDM supervision iOS (.mobileconfig)',
+    createdAt: '2026-12-21T11:01:05Z',
+    filePath: 'kernyxa-ios-hardening.mobileconfig',
+    sha256: 'e7a1c3d5f9b20468a1c3e5f709b2d4f6a8c0e2f4b6d8a0c2e4f6b8d0a2c4e6f8',
+    ruleIds: ['rule-ios-passcode', 'rule-ios-usb-restricted'],
+    beforeContent: `<key>minLength</key><integer>6</integer>
+<key>allowSimple</key><true/>
+<key>allowUSBRestrictedMode</key><true/>
+<key>allowEnterpriseAppTrust</key><true/>`,
+    afterContent: `<key>minLength</key><integer>8</integer>
+<key>allowSimple</key><false/>
+<key>allowUSBRestrictedMode</key><false/>
+<key>allowEnterpriseAppTrust</key><false/>`,
+  },
 ];
 
 export const DEFAULT_SETTINGS: AppState['settings'] = {
@@ -634,7 +927,7 @@ export const DEFAULT_SETTINGS: AppState['settings'] = {
 
 export function createInitialSeedBase(): Omit<AppState, 'auditLogs'> {
   return {
-    version: 1,
+    version: 2,
     frameworks: SEED_FRAMEWORKS,
     rules: SEED_RULES,
     hosts: SEED_HOSTS,

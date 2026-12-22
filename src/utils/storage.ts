@@ -1,4 +1,10 @@
-import { createInitialSeedBase } from '../data/seedData';
+import {
+  SEED_FRAMEWORKS,
+  SEED_HOSTS,
+  SEED_RULES,
+  SEED_SNAPSHOTS,
+  createInitialSeedBase,
+} from '../data/seedData';
 import type { AppState, AuditLogEntry } from '../types';
 import { createSignedAuditEntry } from './crypto';
 
@@ -14,6 +20,36 @@ export function loadStoredState(): AppState | null {
     if (!parsed || !Array.isArray(parsed.frameworks) || !Array.isArray(parsed.rules)) {
       return null;
     }
+
+    // Non-destructive upgrade from v1 -> v2 (adds Android & iOS built-in pack once)
+    if ((parsed.version ?? 1) < 2) {
+      const fwIds = new Set(parsed.frameworks.map((f) => f.id));
+      const ruleIds = new Set(parsed.rules.map((r) => r.id));
+      const hostIds = new Set((parsed.hosts ?? []).map((h) => h.id));
+      const snapIds = new Set((parsed.snapshots ?? []).map((s) => s.id));
+
+      return {
+        ...parsed,
+        version: 2,
+        frameworks: [
+          ...parsed.frameworks,
+          ...SEED_FRAMEWORKS.filter((f) => !fwIds.has(f.id)),
+        ],
+        rules: [
+          ...parsed.rules,
+          ...SEED_RULES.filter((r) => !ruleIds.has(r.id)),
+        ],
+        hosts: [
+          ...(parsed.hosts ?? []),
+          ...SEED_HOSTS.filter((h) => !hostIds.has(h.id)),
+        ],
+        snapshots: [
+          ...(parsed.snapshots ?? []),
+          ...SEED_SNAPSHOTS.filter((s) => !snapIds.has(s.id)),
+        ],
+      };
+    }
+
     return parsed;
   } catch {
     return null;
