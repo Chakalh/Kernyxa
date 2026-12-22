@@ -5,6 +5,7 @@ import type {
   SecurityRule,
   SnapshotEntry,
 } from '../types';
+import { DEFAULT_NETWORK_POLICY } from './networkPolicies';
 
 export const SEED_FRAMEWORKS: SecurityFramework[] = [
   {
@@ -923,6 +924,7 @@ export const DEFAULT_SETTINGS: AppState['settings'] = {
     model: 'llama3.1:8b',
     timeoutSec: 30,
   },
+  networkPolicy: DEFAULT_NETWORK_POLICY,
 };
 
 export function createInitialSeedBase(): Omit<AppState, 'auditLogs'> {

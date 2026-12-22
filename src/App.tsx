@@ -4,8 +4,10 @@ import {
   FileCheck2,
   Keyboard,
   LayoutDashboard,
+  Lock,
   Menu,
   Moon,
+  Network,
   PlayCircle,
   ScanSearch,
   ScrollText,
@@ -17,28 +19,42 @@ import {
 } from 'lucide-react';
 import { AuditView } from './components/audit/AuditView';
 import { DashboardView } from './components/dashboard/DashboardView';
-import { ExecutionView } from './components/execution/ExecutionView';
+import {
+  ExecutionView,
+  type ExecutionRecordPayload,
+} from './components/execution/ExecutionView';
 import { FrameworksView } from './components/frameworks/FrameworksView';
 import { InstallModal } from './components/install/InstallModal';
+import { DnsPortsView } from './components/network/DnsPortsView';
 import { SystemScanView } from './components/scan/SystemScanView';
 import { ScriptsView } from './components/scripts/ScriptsView';
+import { AppLockScreen } from './components/security/AppLockScreen';
 import { SettingsView } from './components/settings/SettingsView';
 import { OS_TARGET_MAP } from './data/catalog';
+import { DEFAULT_NETWORK_POLICY } from './data/networkPolicies';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import type { SystemScanReport } from './utils/systemScanner';
+import type { NetworkTargetOs } from './utils/networkScriptGenerator';
 import type {
   AppSettings,
   AppState,
+  AuditResult,
   ComplianceStatus,
   ManagedHost,
   NavSection,
+  NetworkPortPolicy,
   OsTargetId,
   SecurityFramework,
   SecurityRule,
   SnapshotEntry,
   WaiverInfo,
 } from './types';
+import {
+  evaluateNextLockout,
+  getLockoutSecondsRemaining,
+  verifyAccessLockSecret,
+} from './utils/accessLock';
 import { evaluateCompliance } from './utils/compliance';
 import { createSignedAuditEntry } from './utils/crypto';
 import {
@@ -51,6 +67,7 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ cl
   { id: 'frameworks', label: 'Référentiels', icon: FileCheck2 },
   { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
   { id: 'scan', label: 'Analyse locale', icon: ScanSearch },
+  { id: 'network', label: 'DNS & Ports', icon: Network },
   { id: 'scripts', label: 'Scripts', icon: Terminal },
   { id: 'execution', label: 'Exécution', icon: PlayCircle },
   { id: 'audit', label: 'Audit & rapports', icon: ScrollText },
@@ -65,6 +82,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
+  const stateRef = useRef<AppState | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const isOnline = useOnlineStatus();
   const {
@@ -89,6 +108,9 @@ export default function App() {
     const existing = loadStoredState();
     if (existing) {
       setState(existing);
+      if (existing.settings.accessLock?.enabled) {
+        setIsLocked(true);
+      }
     } else {
       void buildFreshSeedState().then((fresh) => {
         if (active) setState(fresh);
@@ -101,6 +123,7 @@ export default function App() {
 
   // Persist to localStorage & sync dark class on <html>
   useEffect(() => {
+    stateRef.current = state;
     if (!state) return;
     saveStoredState(state);
     const root = document.documentElement;
@@ -111,9 +134,14 @@ export default function App() {
     }
   }, [state]);
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts (disabled while locked)
+  const lockEnabled = Boolean(state?.settings.accessLock?.enabled);
+  const lockedActive = isLocked && lockEnabled;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (lockedActive) return;
+
       const target = e.target as HTMLElement | null;
       const inInput =
         target &&
@@ -143,15 +171,16 @@ export default function App() {
       } else if (e.key === '1') setSection('frameworks');
       else if (e.key === '2') setSection('dashboard');
       else if (e.key === '3') setSection('scan');
-      else if (e.key === '4') setSection('scripts');
-      else if (e.key === '5') setSection('execution');
-      else if (e.key === '6') setSection('audit');
-      else if (e.key === '7') setSection('settings');
+      else if (e.key === '4') setSection('network');
+      else if (e.key === '5') setSection('scripts');
+      else if (e.key === '6') setSection('execution');
+      else if (e.key === '7') setSection('audit');
+      else if (e.key === '8') setSection('settings');
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [lockedActive]);
 
   const appendAudit = useCallback(
     async (
@@ -162,6 +191,195 @@ export default function App() {
       return [...current.auditLogs, signed];
     },
     [],
+  );
+
+  const handleAuditSecurityEvent = useCallback(
+    async (action: string, result: AuditResult, detail = '') => {
+      const current = stateRef.current;
+      if (!current) return;
+      const signed = await createSignedAuditEntry(current.auditLogs, {
+        timestamp: new Date().toISOString(),
+        actor: current.settings.operatorName,
+        target: 'Interface locale Kernyxa',
+        ruleCode: 'ACCESS-LOCK',
+        frameworkCode: 'SEC',
+        action,
+        command: 'access-lock event',
+        stdout: detail,
+        stderr: '',
+        result,
+        beforeState: lockedActive ? 'verrouillé' : 'déverrouillé',
+        afterState:
+          action.toLowerCase().includes('verrouillage manuel') ||
+          action.toLowerCase().includes('automatique')
+            ? 'verrouillé'
+            : 'inchangé',
+      });
+      setState((latest) =>
+        latest ? { ...latest, auditLogs: [...latest.auditLogs, signed] } : latest,
+      );
+    },
+    [lockedActive],
+  );
+
+  const handleLockNow = useCallback(
+    (reason = 'Verrouillage manuel de la session locale') => {
+      const current = stateRef.current;
+      if (!current?.settings.accessLock?.enabled) return;
+      setShortcutsOpen(false);
+      setInstallModalOpen(false);
+      setMobileNavOpen(false);
+      setIsLocked(true);
+      void createSignedAuditEntry(current.auditLogs, {
+        timestamp: new Date().toISOString(),
+        actor: current.settings.operatorName,
+        target: 'Interface locale Kernyxa',
+        ruleCode: 'ACCESS-LOCK',
+        frameworkCode: 'SEC',
+        action: reason,
+        command: 'access-lock lock',
+        stdout: '',
+        stderr: '',
+        result: 'config_change',
+        beforeState: 'déverrouillé',
+        afterState: 'verrouillé',
+      }).then((signed) => {
+        setState((latest) =>
+          latest ? { ...latest, auditLogs: [...latest.auditLogs, signed] } : latest,
+        );
+      });
+    },
+    [],
+  );
+
+  // Idle auto-lock timer
+  const autoLockMinutes = state?.settings.accessLock?.autoLockMinutes ?? 0;
+  useEffect(() => {
+    if (!lockEnabled || lockedActive || autoLockMinutes <= 0) return;
+
+    let timer: number | undefined;
+    const resetTimer = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        handleLockNow(`Verrouillage automatique après ${autoLockMinutes} min d’inactivité`);
+      }, autoLockMinutes * 60 * 1000);
+    };
+
+    const events: (keyof WindowEventMap)[] = [
+      'pointerdown',
+      'keydown',
+      'mousemove',
+      'touchstart',
+    ];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    resetTimer();
+
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [autoLockMinutes, handleLockNow, lockEnabled, lockedActive]);
+
+  // Lock immediately when tab/window is hidden
+  const lockOnHidden = Boolean(state?.settings.accessLock?.lockOnHidden);
+  useEffect(() => {
+    if (!lockEnabled || !lockOnHidden || lockedActive) return;
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        handleLockNow('Verrouillage automatique lors du masquage de la fenêtre');
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [handleLockNow, lockEnabled, lockOnHidden, lockedActive]);
+
+  const handleUnlockAttempt = useCallback(
+    async (secret: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!state?.settings.accessLock?.enabled) return { ok: true };
+      const currentLock = state.settings.accessLock;
+
+      const remaining = getLockoutSecondsRemaining(currentLock);
+      if (remaining > 0) {
+        return {
+          ok: false,
+          error: `Session temporairement bloquée (${remaining} s restantes).`,
+        };
+      }
+
+      const valid = await verifyAccessLockSecret(secret, currentLock);
+      if (valid) {
+        const nextLock = {
+          ...currentLock,
+          failedAttempts: 0,
+          lockedUntil: undefined,
+        };
+        const logs = await appendAudit(state, {
+          timestamp: new Date().toISOString(),
+          actor: state.settings.operatorName,
+          target: 'Interface locale Kernyxa',
+          ruleCode: 'ACCESS-LOCK',
+          frameworkCode: 'SEC',
+          action: 'Déverrouillage local réussi',
+          command: 'access-lock unlock',
+          stdout: '',
+          stderr: '',
+          result: 'compliant',
+          beforeState: 'verrouillé',
+          afterState: 'déverrouillé',
+        });
+        setState({
+          ...state,
+          settings: { ...state.settings, accessLock: nextLock },
+          auditLogs: logs,
+        });
+        setIsLocked(false);
+        return { ok: true };
+      }
+
+      const nextFailed = (currentLock.failedAttempts ?? 0) + 1;
+      const lockedUntil = evaluateNextLockout(nextFailed);
+      const nextLock = {
+        ...currentLock,
+        failedAttempts: nextFailed,
+        lockedUntil,
+      };
+      const logs = await appendAudit(state, {
+        timestamp: new Date().toISOString(),
+        actor: state.settings.operatorName,
+        target: 'Interface locale Kernyxa',
+        ruleCode: 'ACCESS-LOCK',
+        frameworkCode: 'SEC',
+        action: lockedUntil
+          ? `Échec de déverrouillage (${nextFailed}) — temporisation activée`
+          : `Échec de déverrouillage local (tentative ${nextFailed})`,
+        command: 'access-lock unlock-failed',
+        stdout: lockedUntil ? `Bloqué jusqu’à ${lockedUntil}` : '',
+        stderr: '',
+        result: 'failed',
+        beforeState: 'verrouillé',
+        afterState: 'verrouillé',
+      });
+      setState({
+        ...state,
+        settings: { ...state.settings, accessLock: nextLock },
+        auditLogs: logs,
+      });
+
+      if (lockedUntil) {
+        const secs = Math.ceil((new Date(lockedUntil).getTime() - Date.now()) / 1000);
+        return {
+          ok: false,
+          error: `Trop de tentatives. Nouvel essai autorisé dans ${secs} s.`,
+        };
+      }
+      return {
+        ok: false,
+        error: 'Phrase secrète incorrecte.',
+      };
+    },
+    [appendAudit, state],
   );
 
   const globalSummary = useMemo(
@@ -445,20 +663,18 @@ export default function App() {
     showToast(`${ruleIds.length} règle(s) ajoutée(s) au générateur de scripts.`);
   };
 
-  const handleRecordExecution = async (payload: {
-    host: ManagedHost;
-    rule: SecurityRule;
-    mode: 'dry_run' | 'apply' | 'rollback';
-    stdout: string;
-    snapshot?: SnapshotEntry;
-  }) => {
+  const handleRecordExecution = async (payload: ExecutionRecordPayload) => {
     if (!state) return;
     const nextSnapshots = payload.snapshot
       ? [payload.snapshot, ...state.snapshots]
       : state.snapshots;
 
+    const failed =
+      typeof payload.exitCode === 'number' && payload.exitCode !== 0;
+
     const nextRules =
-      payload.mode === 'apply'
+      payload.mode === 'confirm_applied' ||
+      (payload.mode === 'apply' && payload.executedLive && !failed)
         ? state.rules.map((r) =>
             r.id === payload.rule.id
               ? {
@@ -469,7 +685,7 @@ export default function App() {
                 }
               : r,
           )
-        : payload.mode === 'rollback'
+        : payload.mode === 'rollback' && payload.executedLive && !failed
           ? state.rules.map((r) =>
               r.id === payload.rule.id
                 ? {
@@ -482,6 +698,32 @@ export default function App() {
             )
           : state.rules;
 
+    const actionLabel =
+      payload.mode === 'dry_run'
+        ? 'Simulation (dry-run) exécutée'
+        : payload.mode === 'package_export'
+          ? 'Paquet d’application réelle exporté (en attente d’exécution sur cible)'
+          : payload.mode === 'confirm_applied'
+            ? 'Application réelle confirmée manuellement après exécution du script'
+            : payload.mode === 'apply'
+              ? failed
+                ? `Échec de l’application réelle (code ${payload.exitCode})`
+                : 'Application réelle exécutée via Tauri Rust avec snapshot'
+              : failed
+                ? `Échec du rollback réel (code ${payload.exitCode})`
+                : 'Rollback exécuté vers l’état précédent';
+
+    const auditResult =
+      payload.mode === 'dry_run'
+        ? 'dry_run'
+        : payload.mode === 'package_export'
+          ? 'config_change'
+          : failed
+            ? 'failed'
+            : payload.mode === 'rollback'
+              ? 'rollback'
+              : 'compliant';
+
     const logs = await appendAudit(state, {
       timestamp: new Date().toISOString(),
       actor: state.settings.operatorName,
@@ -489,27 +731,20 @@ export default function App() {
       ruleCode: payload.rule.code,
       frameworkCode:
         state.frameworks.find((f) => f.id === payload.rule.frameworkId)?.code ?? 'CUSTOM',
-      action:
-        payload.mode === 'dry_run'
-          ? 'Simulation (dry-run) exécutée'
-          : payload.mode === 'apply'
-            ? 'Application simulée avec snapshot local automatique'
-            : 'Rollback exécuté vers l’état précédent',
+      action: actionLabel,
       command:
-        payload.mode === 'rollback' ? payload.rule.rollbackCommand : payload.rule.applyCommand,
+        payload.mode === 'rollback'
+          ? payload.rule.rollbackCommand
+          : payload.rule.applyCommand,
       stdout: payload.stdout,
-      stderr: '',
-      result:
-        payload.mode === 'dry_run'
-          ? 'dry_run'
-          : payload.mode === 'apply'
-            ? 'compliant'
-            : 'rollback',
+      stderr: payload.stderr ?? '',
+      result: auditResult,
       beforeState: payload.rule.status,
       afterState:
-        payload.mode === 'apply'
+        payload.mode === 'confirm_applied' ||
+        (payload.mode === 'apply' && payload.executedLive && !failed)
           ? 'compliant'
-          : payload.mode === 'rollback'
+          : payload.mode === 'rollback' && payload.executedLive && !failed
             ? 'non_compliant'
             : payload.rule.status,
     });
@@ -518,9 +753,15 @@ export default function App() {
     showToast(
       payload.mode === 'dry_run'
         ? `Dry-run terminé pour ${payload.rule.code}.`
-        : payload.mode === 'apply'
-          ? `Snapshot créé et ${payload.rule.code} évalué conforme (simulation).`
-          : `Rollback simulé pour ${payload.rule.code}.`,
+        : payload.mode === 'package_export'
+          ? `Script réel téléchargé pour ${payload.rule.code}.`
+          : payload.mode === 'confirm_applied'
+            ? `${payload.rule.code} confirmé conforme.`
+            : failed
+              ? `Échec d’exécution pour ${payload.rule.code} (code ${payload.exitCode}).`
+              : payload.mode === 'apply'
+                ? `${payload.rule.code} appliqué en réel avec snapshot.`
+                : `Rollback terminé pour ${payload.rule.code}.`,
     );
   };
 
@@ -574,6 +815,36 @@ export default function App() {
     showToast(`Analyse locale terminée (${report.osLabel}).`);
   };
 
+  const handleSaveNetworkPolicy = async (
+    policy: NetworkPortPolicy,
+    targetOs: NetworkTargetOs,
+  ) => {
+    if (!state) return;
+    const blocked = Object.entries(policy.ports)
+      .filter(([, enabled]) => !enabled)
+      .map(([k]) => k);
+    const logs = await appendAudit(state, {
+      timestamp: new Date().toISOString(),
+      actor: state.settings.operatorName,
+      target: `Politique réseau & ports (${targetOs})`,
+      ruleCode: 'NET-USB-DNS',
+      frameworkCode: 'POLICY',
+      action: `Politique DNS (${policy.dnsPreset}) et ports enregistrée (${blocked.length} bloqué(s))`,
+      command: `policy save --dns ${policy.dnsPreset} --os ${targetOs}`,
+      stdout: `Ports bloqués : ${blocked.join(', ') || 'aucun'} · Chiffrement DNS : ${policy.dnsEncryptRequired ? 'requis' : 'optionnel'}`,
+      stderr: '',
+      result: 'config_change',
+      beforeState: state.settings.networkPolicy?.dnsPreset ?? 'défaut',
+      afterState: `${policy.dnsPreset} (${blocked.length} bloqué(s))`,
+    });
+    setState({
+      ...state,
+      settings: { ...state.settings, networkPolicy: policy },
+      auditLogs: logs,
+    });
+    showToast('Politique DNS & ports enregistrée et journalisée.');
+  };
+
   const handleUpdateSettings = (nextSettings: AppSettings) => {
     if (!state) return;
     setState({ ...state, settings: nextSettings });
@@ -582,6 +853,7 @@ export default function App() {
   const handleResetSampleData = async () => {
     const fresh = await buildFreshSeedState();
     setState(fresh);
+    setIsLocked(false);
     showToast('Jeu de données d’exemple restauré.');
   };
 
@@ -593,10 +865,26 @@ export default function App() {
     );
   }
 
+  if (lockedActive && state.settings.accessLock) {
+    return (
+      <AppLockScreen
+        accessLock={state.settings.accessLock}
+        operatorName={state.settings.operatorName}
+        onUnlock={handleUnlockAttempt}
+      />
+    );
+  }
+
   const currentNavLabel = NAV_ITEMS.find((n) => n.id === section)?.label ?? 'Référentiels';
 
   return (
     <div className="flex min-h-screen bg-[#f6f8fb] text-[#0f172a] dark:bg-[#0b0f14] dark:text-[#e6edf5]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-md focus:bg-blue-600 focus:px-3.5 focus:py-2 focus:text-xs focus:font-medium focus:text-white focus:shadow-lg focus:outline-none"
+      >
+        Aller au contenu principal
+      </a>
       {/* Mobile Drawer Backdrop */}
       {mobileNavOpen && (
         <div
@@ -645,6 +933,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => {
                   setSection(item.id);
                   setMobileNavOpen(false);
@@ -703,6 +992,18 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {lockEnabled && (
+              <button
+                type="button"
+                onClick={() => handleLockNow()}
+                aria-label="Verrouiller la session locale"
+                title="Verrouiller la session"
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">Verrouiller</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setInstallModalOpen(true)}
@@ -749,7 +1050,7 @@ export default function App() {
         </header>
 
         {/* Active View */}
-        <main className="mx-auto w-full max-w-[1380px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[1380px] flex-1 px-4 py-6 outline-none sm:px-6 lg:px-8">
           {section === 'frameworks' && (
             <FrameworksView
               frameworks={state.frameworks}
@@ -794,6 +1095,19 @@ export default function App() {
             />
           )}
 
+          {section === 'network' && (
+            <DnsPortsView
+              policy={state.settings.networkPolicy ?? DEFAULT_NETWORK_POLICY}
+              onChangePolicy={(next) =>
+                setState({
+                  ...state,
+                  settings: { ...state.settings, networkPolicy: next },
+                })
+              }
+              onSaveAndAudit={handleSaveNetworkPolicy}
+            />
+          )}
+
           {section === 'scripts' && (
             <ScriptsView
               rules={state.rules}
@@ -812,6 +1126,7 @@ export default function App() {
 
           {section === 'execution' && (
             <ExecutionView
+              frameworks={state.frameworks}
               rules={state.rules}
               hosts={state.hosts}
               snapshots={state.snapshots}
@@ -819,6 +1134,7 @@ export default function App() {
               preselectedRuleId={preselectedExecRuleId}
               onRecordExecution={handleRecordExecution}
               onRestoreSnapshot={handleRestoreSnapshot}
+              onOpenInstallModal={() => setInstallModalOpen(true)}
             />
           )}
 
@@ -837,6 +1153,8 @@ export default function App() {
               onUpdateSettings={handleUpdateSettings}
               onResetSampleData={handleResetSampleData}
               onOpenInstallModal={() => setInstallModalOpen(true)}
+              onLockNow={() => handleLockNow()}
+              onAuditSecurityEvent={handleAuditSecurityEvent}
             />
           )}
         </main>
@@ -857,6 +1175,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
+          aria-live="polite"
           className="fixed bottom-5 right-5 z-50 rounded-md border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg dark:border-slate-700 dark:bg-[#161e2a]"
         >
           {toast}
@@ -881,6 +1200,7 @@ export default function App() {
               </h2>
               <button
                 type="button"
+                aria-label="Fermer les raccourcis clavier"
                 onClick={() => setShortcutsOpen(false)}
                 className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
@@ -890,7 +1210,7 @@ export default function App() {
             <dl className="space-y-2 text-xs">
               {[
                 ['Ctrl / ⌘ + K', 'Rechercher une règle'],
-                ['1 – 7', 'Changer de module'],
+                ['1 – 8', 'Changer de module'],
                 ['?', 'Afficher cette aide'],
                 ['Échap', 'Fermer les fenêtres'],
               ].map(([k, v]) => (

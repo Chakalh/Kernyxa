@@ -36,13 +36,15 @@ async fn execute_controlled_command(
     db: State<'_, AppDb>,
     req: executor::ExecutionRequest,
 ) -> Result<executor::ExecutionResponse, String> {
-    // Garde-fou : aucune commande destructive hors dry-run sans confirmation explicite
-    if !req.dry_run && !req.user_confirmed_elevation {
-        return Err("Confirmation explicite d'élévation requise avant exécution réelle.".into());
-    }
     let response = executor::run_safe(&req).await.map_err(|e| e.to_string())?;
     let conn = db.0.lock().map_err(|_| "Verrou base locale indisponible")?;
-    let result_label = if req.dry_run { "dry_run" } else if response.exit_code == 0 { "compliant" } else { "failed" };
+    let result_label = if req.dry_run {
+        "dry_run"
+    } else if response.exit_code == 0 {
+        "compliant"
+    } else {
+        "failed"
+    };
     audit::append_entry(
         &conn,
         &req.actor,

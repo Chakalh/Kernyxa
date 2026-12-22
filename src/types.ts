@@ -152,18 +152,62 @@ export interface OllamaSettings {
   timeoutSec: number;
 }
 
+export type DnsPresetId =
+  | 'system'
+  | 'quad9'
+  | 'cloudflare'
+  | 'mullvad'
+  | 'adguard'
+  | 'custom';
+
+export type PortPolicyKey =
+  | 'usbStorage'
+  | 'usbDataLocked'
+  | 'thunderbolt'
+  | 'sdCard'
+  | 'camera'
+  | 'microphone'
+  | 'bluetooth'
+  | 'wifi'
+  | 'nfc'
+  | 'ethernet'
+  | 'proximityShare';
+
+export interface NetworkPortPolicy {
+  dnsPreset: DnsPresetId;
+  dnsPrimary: string;
+  dnsSecondary: string;
+  dnsDotHostname: string;
+  dnsEncryptRequired: boolean;
+  ports: Record<PortPolicyKey, boolean>; // true = autorisé/activé, false = bloqué/désactivé
+}
+
+export interface AccessLockSettings {
+  enabled: boolean;
+  passwordHash: string;
+  salt: string;
+  iterations: number;
+  autoLockMinutes: number; // 0 = disabled
+  lockOnHidden: boolean;
+  failedAttempts: number;
+  lockedUntil?: string; // ISO timestamp
+}
+
 export interface AppSettings {
   theme: 'dark' | 'light';
   operatorName: string;
   enforceDryRun: boolean;
   requireElevationConfirm: boolean;
   ollama: OllamaSettings;
+  networkPolicy?: NetworkPortPolicy;
+  accessLock?: AccessLockSettings;
 }
 
 export type NavSection =
   | 'frameworks'
   | 'dashboard'
   | 'scan'
+  | 'network'
   | 'scripts'
   | 'execution'
   | 'audit'
