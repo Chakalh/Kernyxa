@@ -1,0 +1,8 @@
+{
+  "name": "Kernyxa",
+  "description": "A secure, offline multi-OS hardening application to audit, apply, and monitor system security compliance locally.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,835 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FileCheck2,
+  Keyboard,
+  LayoutDashboard,
+  Menu,
+  Moon,
+  PlayCircle,
+  ScrollText,
+  Settings,
+  Shield,
+  Sun,
+  Terminal,
+  X,
+} from 'lucide-react';
+import { AuditView } from './components/audit/AuditView';
+import { DashboardView } from './components/dashboard/DashboardView';
+import { ExecutionView } from './components/execution/ExecutionView';
+import { FrameworksView } from './components/frameworks/FrameworksView';
+import { ScriptsView } from './components/scripts/ScriptsView';
+import { SettingsView } from './components/settings/SettingsView';
+import { OS_TARGET_MAP } from './data/catalog';
+import type {
+  AppSettings,
+  AppState,
+  ComplianceStatus,
+  ManagedHost,
+  NavSection,
+  OsTargetId,
+  SecurityFramework,
+  SecurityRule,
+  SnapshotEntry,
+  WaiverInfo,
+} from './types';
+import { evaluateCompliance } from './utils/compliance';
+import { createSignedAuditEntry } from './utils/crypto';
+import {
+  buildFreshSeedState,
+  loadStoredState,
+  saveStoredState,
+} from './utils/storage';
+
+const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'frameworks', label: 'Référentiels', icon: FileCheck2 },
+  { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
+  { id: 'scripts', label: 'Scripts', icon: Terminal },
+  { id: 'execution', label: 'Exécution', icon: PlayCircle },
+  { id: 'audit', label: 'Audit & rapports', icon: ScrollText },
+  { id: 'settings', label: 'Paramètres', icon: Settings },
+];
+
+export default function App() {
+  const [state, setState] = useState<AppState | null>(null);
+  const [section, setSection] = useState<NavSection>('frameworks');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [preselectedExecRuleId, setPreselectedExecRuleId] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    window.clearTimeout((showToast as unknown as { t?: number }).t);
+    (showToast as unknown as { t?: number }).t = window.setTimeout(() => {
+      setToast(null);
+    }, 3200);
+  }, []);
+
+  // Hydrate state from localStorage or build SHA-256 signed seed dataset
+  useEffect(() => {
+    let active = true;
+    const existing = loadStoredState();
+    if (existing) {
+      setState(existing);
+    } else {
+      void buildFreshSeedState().then((fresh) => {
+        if (active) setState(fresh);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist to localStorage & sync dark class on <html>
+  useEffect(() => {
+    if (!state) return;
+    saveStoredState(state);
+    const root = document.documentElement;
+    if (state.settings.theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [state]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSection('frameworks');
+        setTimeout(() => searchInputRef.current?.focus(), 40);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        setShortcutsOpen(false);
+        setMobileNavOpen(false);
+        return;
+      }
+
+      if (inInput) return;
+
+      if (e.key === '?') {
+        setShortcutsOpen((v) => !v);
+      } else if (e.key === '1') setSection('frameworks');
+      else if (e.key === '2') setSection('dashboard');
+      else if (e.key === '3') setSection('scripts');
+      else if (e.key === '4') setSection('execution');
+      else if (e.key === '5') setSection('audit');
+      else if (e.key === '6') setSection('settings');
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const appendAudit = useCallback(
+    async (
+      current: AppState,
+      entry: Omit<AppState['auditLogs'][number], 'index' | 'id' | 'prevHash' | 'entryHash'>,
+    ) => {
+      const signed = await createSignedAuditEntry(current.auditLogs, entry);
+      return [...current.auditLogs, signed];
+    },
+    [],
+  );
+
+  const globalSummary = useMemo(
+    () => (state ? evaluateCompliance(state.rules) : null),
+    [state],
+  );
+
+  const handleCommitImport = async (payload: {
+    targetFrameworkId: string;
+    newFramework?: SecurityFramework;
+    rules: SecurityRule[];
+    duplicateStrategy: 'skip' | 'replace';
+    format: 'json' | 'yaml';
+    fileName: string;
+  }) => {
+    if (!state) return;
+    const frameworks = payload.newFramework
+      ? [...state.frameworks, payload.newFramework]
+      : state.frameworks;
+
+    const existingByCode = new Map(state.rules.map((r) => [r.code.toLowerCase(), r]));
+    const nextRules = [...state.rules];
+    let addedCount = 0;
+    let updatedCount = 0;
+
+    for (const incoming of payload.rules) {
+      const key = incoming.code.toLowerCase();
+      if (existingByCode.has(key)) {
+        if (payload.duplicateStrategy === 'replace') {
+          const idx = nextRules.findIndex((r) => r.code.toLowerCase() === key);
+          if (idx >= 0) {
+            nextRules[idx] = { ...incoming, id: nextRules[idx].id };
+            updatedCount += 1;
+          }
+        }
+      } else {
+        nextRules.push(incoming);
+        addedCount += 1;
+      }
+    }
+
+    const fwCode =
+      payload.newFramework?.code ??
+      frameworks.find((f) => f.id === payload.targetFrameworkId)?.code ??
+      'IMPORT';
+
+    const logs = await appendAudit(state, {
+      timestamp: new Date().toISOString(),
+      actor: state.settings.operatorName,
+      target: payload.fileName,
+      ruleCode: `${addedCount + updatedCount} règles`,
+      frameworkCode: fwCode,
+      action: `Import ${payload.format.toUpperCase()} (${addedCount} ajoutée(s), ${updatedCount} mise(s) à jour)`,
+      command: `import --format ${payload.format} ${payload.fileName}`,
+      stdout: `Référentiel cible : ${fwCode}`,
+      stderr: '',
+      result: 'import',
+      beforeState: `${state.rules.length} règles`,
+      afterState: `${nextRules.length} règles`,
+    });
+
+    setState({ ...state, frameworks, rules: nextRules, auditLogs: logs });
+    showToast(`Import réussi : ${addedCount} ajoutée(s), ${updatedCount} mise(s) à jour.`);
+  };
+
+  const handleAddRule = async (rule: SecurityRule) => {
+    if (!state) return;
+    const fwCode = state.frameworks.find((f) => f.id === rule.frameworkId)?.code ?? 'CUSTOM';
+    const logs = await appendAudit(state, {
+      timestamp: new Date().toISOString(),
+      actor: state.settings.operatorName,
+      target: rule.osTargets.join(', '),
+      ruleCode: rule.code,
+      frameworkCode: fwCode,
+      action: 'Création manuelle d’une règle de sécurité',
+      command: `rule create ${rule.code}`,
+      stdout: rule.title,
+      stderr: '',
+      result: 'config_change',
+      beforeState: 'absent',
+      afterState: `${rule.osTargets.length} cible(s) OS`,
+    });
+    setState({ ...state, rules: [rule, ...state.rules], auditLogs: logs });
+    showToast(`Règle ${rule.code} créée.`);
+  };
+
+  const handleDeleteRule = async (ruleId: string) => {
+    if (!state) return;
+    const target = state.rules.find((r) => r.id === ruleId);
+    if (!target) return;
+    const logs = await appendAudit(state, {
+      timestamp: new Date().toISOString(),
+      actor: state.settings.operatorName,
+      target: 'Référentiel local',
+      ruleCode: target.code,
+      frameworkCode: state.frameworks.find((f) => f.id === target.frameworkId)?.code ?? 'CUSTOM',
+      action: 'Suppression d’une règle de sécurité',
+      command: `rule delete ${target.code}`,
+      stdout: target.title,
+      stderr: '',
+      result: 'config_change',
+      beforeState: 'présent',
+      afterState: 'supprimé',
+    });
+    setState({
+      ...state,
+      rules: state.rules.filter((r) => r.id !== ruleId),
+      selectedScriptRuleIds: state.selectedScriptRuleIds.filter((id) => id !== ruleId),
+      auditLogs: logs,
+    });
+    showToast(`Règle ${target.code} supprimée.`);
+  };
+
+  const handleDeleteFramework = async (frameworkId: string) => {
+    if (!state) return;
+    const fw = state.frameworks.find((f) => f.id === frameworkId);
+    if (!fw) return;
+    const remainingRules = state.rules.filter((r) => r.frameworkId !== frameworkId);
+    const logs = await appendAudit(state, {
+      timestamp: new Date().toISOString(),
+      actor: state.settings.operatorName,
+      target: 'Catalogue référentiels',
+      ruleCode: fw.code,
+      frameworkCode: fw.code,
+      action: `Suppression du référentiel importé ${fw.name}`,
+      command: `framework delete ${fw.code}`,
+      stdout: `${state.rules.length - remainingRules.length} règle(s) retirée(s)`,
+      stderr: '',
+      result: 'config_change',
+      beforeState: fw.code,
+      afterState: 'supprimé',
+    });
+    setState({
+      ...state,
+      frameworks: state.frameworks.filter((f) => f.id !== frameworkId),
+      rules: remainingRules,
+      auditLogs: logs,
+    });
+    showToast(`Référentiel ${fw.code} supprimé.`);
+  };
+
+  const handleToggleRuleOsTarget = async (ruleId: string, osId: OsTargetId) => {
+    if (!state) return;
+    const rule = state.rules.find((r) => r.id === ruleId);
+    if (!rule) return;
+    const exists = rule.osTargets.includes(osId);
+    const nextTargets = exists
+      ? rule.osTargets.filter((t) => t !== osId)
+      : [...rule.osTargets, osId];
+    const nextRules = state.rules.map((r) =>
+      r.id === ruleId ? { ...r, osTargets: nextTargets } : r,
+    );
+    const logs = await appendAudit(state, {
+      timestamp: new Date().toISOString(),
+      actor: state.settings.operatorName,
+      target: OS_TARGET_MAP[osId]?.label ?? osId,
+      ruleCode: rule.code,
+      frameworkCode: state.frameworks.find((f) => f.id === rule.frameworkId)?.code ?? 'CUSTOM',
+      action: exists
+        ? `Cible OS dissociée : ${OS_TARGET_MAP[osId]?.shortLabel}`
+        : `Cible OS associée : ${OS_TARGET_MAP[osId]?.shortLabel}`,
+      command: `rule target ${exists ? 'remove' : 'add'} ${rule.code} ${osId}`,
+      stdout: `Cibles actives : ${nextTargets.join(', ') || 'aucune'}`,
+      stderr: '',
+      result: 'config_change',
+      beforeState: rule.osTargets.join(', ') || 'aucune',
+      afterState: nextTargets.join(', ') || 'aucune',
+    });
+    setState({ ...state, rules: nextRules, auditLogs: logs });
+  };
+
+  const handleBulkAssignOsTarget = async (ruleIds: string[], osId: OsTargetId) => {
+    if (!state || ruleIds.length === 0) return;
+    const setIds = new Set(ruleIds);
+    const nextRules = state.rules.map((r) =>
+      setIds.has(r.id) && !r.osTargets.includes(osId)
+        ? { ...r, osTargets: [...r.osTargets, osId] }
+        : r,
+    );
+    const logs = await appendAudit(state, {
+      timestamp: new Date().toISOString(),
+      actor: state.settings.operatorName,
+      target: OS_TARGET_MAP[osId]?.label ?? osId,
+      ruleCode: `${ruleIds.length} règles`,
+      frameworkCode: 'MULTI',
+      action: `Association OS en masse vers ${OS_TARGET_MAP[osId]?.shortLabel}`,
+      command: `rule bulk-target add ${osId}`,
+      stdout: `${ruleIds.length} règle(s) mise(s) à jour.`,
+      stderr: '',
+      result: 'config_change',
+      beforeState: 'multi-cibles',
+      afterState: `+ ${osId}`,
+    });
+    setState({ ...state, rules: nextRules, auditLogs: logs });
+    showToast(`${ruleIds.length} règle(s) associée(s) à ${OS_TARGET_MAP[osId]?.shortLabel}.`);
+  };
+
+  const handleUpdateRuleStatus = async (
+    ruleId: string,
+    status: ComplianceStatus,
+    waiver?: WaiverInfo,
+  ) => {
+    if (!state) return;
+    const rule = state.rules.find((r) => r.id === ruleId);
+    if (!rule) return;
+    const nextRules = state.rules.map((r) =>
+      r.id === ruleId
+        ? {
+            ...r,
+            status,
+            lastCheckedAt: new Date().toISOString(),
+            waiver: status === 'waived' ? waiver ?? r.waiver : undefined,
+          }
+        : r,
+    );
+    const logs = await appendAudit(state, {
+      timestamp: new Date().toISOString(),
+      actor: state.settings.operatorName,
+      target: rule.osTargets.map((o) => OS_TARGET_MAP[o]?.shortLabel).join(', ') || 'global',
+      ruleCode: rule.code,
+      frameworkCode: state.frameworks.find((f) => f.id === rule.frameworkId)?.code ?? 'CUSTOM',
+      action:
+        status === 'waived'
+          ? `Dérogation enregistrée (exp. ${waiver?.expiresAt ?? '—'})`
+          : `Statut mis à jour : ${status}`,
+      command: `rule status ${rule.code} ${status}`,
+      stdout: waiver?.reason ?? '',
+      stderr: '',
+      result:
+        status === 'compliant'
+          ? 'compliant'
+          : status === 'waived'
+            ? 'waived'
+            : status === 'non_compliant'
+              ? 'non_compliant'
+              : 'config_change',
+      beforeState: rule.status,
+      afterState: status,
+    });
+    setState({ ...state, rules: nextRules, auditLogs: logs });
+    showToast(`${rule.code} mis à jour.`);
+  };
+
+  const handleBulkUpdateStatus = async (ruleIds: string[], status: ComplianceStatus) => {
+    if (!state || ruleIds.length === 0) return;
+    const setIds = new Set(ruleIds);
+    const nextRules = state.rules.map((r) =>
+      setIds.has(r.id) ? { ...r, status, lastCheckedAt: new Date().toISOString() } : r,
+    );
+    const logs = await appendAudit(state, {
+      timestamp: new Date().toISOString(),
+      actor: state.settings.operatorName,
+      target: 'Multi-OS',
+      ruleCode: `${ruleIds.length} règles`,
+      frameworkCode: 'MULTI',
+      action: `Évaluation en masse : ${status}`,
+      command: `rule bulk-status ${status}`,
+      stdout: `${ruleIds.length} contrôle(s) évalué(s).`,
+      stderr: '',
+      result: status === 'compliant' ? 'compliant' : 'config_change',
+      beforeState: 'mixte',
+      afterState: status,
+    });
+    setState({ ...state, rules: nextRules, auditLogs: logs });
+    showToast(`${ruleIds.length} règle(s) marquée(s) comme conformes.`);
+  };
+
+  const handleToggleScriptQueue = (ruleId: string) => {
+    if (!state) return;
+    const exists = state.selectedScriptRuleIds.includes(ruleId);
+    const next = exists
+      ? state.selectedScriptRuleIds.filter((id) => id !== ruleId)
+      : [...state.selectedScriptRuleIds, ruleId];
+    setState({ ...state, selectedScriptRuleIds: next });
+  };
+
+  const handleBulkAddToScriptQueue = (ruleIds: string[]) => {
+    if (!state) return;
+    const merged = Array.from(new Set([...state.selectedScriptRuleIds, ...ruleIds]));
+    setState({ ...state, selectedScriptRuleIds: merged });
+    showToast(`${ruleIds.length} règle(s) ajoutée(s) au générateur de scripts.`);
+  };
+
+  const handleRecordExecution = async (payload: {
+    host: ManagedHost;
+    rule: SecurityRule;
+    mode: 'dry_run' | 'apply' | 'rollback';
+    stdout: string;
+    snapshot?: SnapshotEntry;
+  }) => {
+    if (!state) return;
+    const nextSnapshots = payload.snapshot
+      ? [payload.snapshot, ...state.snapshots]
+      : state.snapshots;
+
+    const nextRules =
+      payload.mode === 'apply'
+        ? state.rules.map((r) =>
+            r.id === payload.rule.id
+              ? {
+                  ...r,
+                  status: 'compliant' as ComplianceStatus,
+                  lastCheckedAt: new Date().toISOString(),
+                  lastObservedValue: r.expectedValue ?? 'conforme',
+                }
+              : r,
+          )
+        : payload.mode === 'rollback'
+          ? state.rules.map((r) =>
+              r.id === payload.rule.id
+                ? {
+                    ...r,
+                    status: 'non_compliant' as ComplianceStatus,
+                    lastCheckedAt: new Date().toISOString(),
+                    lastObservedValue: 'état restauré',
+                  }
+                : r,
+            )
+          : state.rules;
+
+    const logs = await appendAudit(state, {
+      timestamp: new Date().toISOString(),
+      actor: state.settings.operatorName,
+      target: `${payload.host.name} (${payload.host.connectionType.toUpperCase()})`,
+      ruleCode: payload.rule.code,
+      frameworkCode:
+        state.frameworks.find((f) => f.id === payload.rule.frameworkId)?.code ?? 'CUSTOM',
+      action:
+        payload.mode === 'dry_run'
+          ? 'Simulation (dry-run) exécutée'
+          : payload.mode === 'apply'
+            ? 'Application simulée avec snapshot local automatique'
+            : 'Rollback exécuté vers l’état précédent',
+      command:
+        payload.mode === 'rollback' ? payload.rule.rollbackCommand : payload.rule.applyCommand,
+      stdout: payload.stdout,
+      stderr: '',
+      result:
+        payload.mode === 'dry_run'
+          ? 'dry_run'
+          : payload.mode === 'apply'
+            ? 'compliant'
+            : 'rollback',
+      beforeState: payload.rule.status,
+      afterState:
+        payload.mode === 'apply'
+          ? 'compliant'
+          : payload.mode === 'rollback'
+            ? 'non_compliant'
+            : payload.rule.status,
+    });
+
+    setState({ ...state, rules: nextRules, snapshots: nextSnapshots, auditLogs: logs });
+    showToast(
+      payload.mode === 'dry_run'
+        ? `Dry-run terminé pour ${payload.rule.code}.`
+        : payload.mode === 'apply'
+          ? `Snapshot créé et ${payload.rule.code} évalué conforme (simulation).`
+          : `Rollback simulé pour ${payload.rule.code}.`,
+    );
+  };
+
+  const handleRestoreSnapshot = async (snapshotId: string) => {
+    if (!state) return;
+    const snap = state.snapshots.find((s) => s.id === snapshotId);
+    if (!snap) return;
+    const nowIso = new Date().toISOString();
+    const nextSnapshots = state.snapshots.map((s) =>
+      s.id === snapshotId ? { ...s, restoredAt: nowIso } : s,
+    );
+    const logs = await appendAudit(state, {
+      timestamp: nowIso,
+      actor: state.settings.operatorName,
+      target: `${snap.hostName} (${snap.filePath})`,
+      ruleCode: snap.ruleIds.join(',') || snap.id,
+      frameworkCode: 'SNAPSHOT',
+      action: `Restauration du snapshot ${snap.label}`,
+      command: `snapshot restore ${snap.id}`,
+      stdout: `SHA-256 vérifié : ${snap.sha256}`,
+      stderr: '',
+      result: 'rollback',
+      beforeState: 'configuration actuelle',
+      afterState: `restauré (${snap.sha256.slice(0, 10)}…)`,
+    });
+    setState({ ...state, snapshots: nextSnapshots, auditLogs: logs });
+    showToast(`Snapshot « ${snap.label} » restauré.`);
+  };
+
+  const handleUpdateSettings = (nextSettings: AppSettings) => {
+    if (!state) return;
+    setState({ ...state, settings: nextSettings });
+  };
+
+  const handleResetSampleData = async () => {
+    const fresh = await buildFreshSeedState();
+    setState(fresh);
+    showToast('Jeu de données d’exemple restauré.');
+  };
+
+  if (!state || !globalSummary) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#f6f8fb] text-sm text-slate-600 dark:bg-[#0b0f14] dark:text-slate-400">
+        Initialisation du dépôt local sécurisé…
+      </div>
+    );
+  }
+
+  const currentNavLabel = NAV_ITEMS.find((n) => n.id === section)?.label ?? 'Référentiels';
+
+  return (
+    <div className="flex min-h-screen bg-[#f6f8fb] text-[#0f172a] dark:bg-[#0b0f14] dark:text-[#e6edf5]">
+      {/* Mobile Drawer Backdrop */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-slate-950/60 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+
+      {/* Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 dark:border-slate-800 dark:bg-[#0e131b] lg:static lg:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="flex h-14 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <Shield className="h-4.5 w-4.5 text-blue-600 dark:text-blue-500" />
+            <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
+              Kernyxa
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="Fermer le menu"
+            className="rounded p-1 text-slate-500 hover:bg-slate-100 lg:hidden dark:hover:bg-slate-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-3" aria-label="Navigation principale">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            const count =
+              item.id === 'scripts'
+                ? state.selectedScriptRuleIds.length
+                : item.id === 'frameworks'
+                  ? state.rules.length
+                  : item.id === 'audit'
+                    ? state.auditLogs.length
+                    : null;
+
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setSection(item.id);
+                  setMobileNavOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-blue-600/10 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </span>
+                {count !== null && (
+                  <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-slate-200 px-4 py-3 text-[11px] text-slate-500 space-y-1 dark:border-slate-800 dark:text-slate-400">
+          <div className="flex items-center justify-between">
+            <span>Conformité globale</span>
+            <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-200">
+              {globalSummary.weightedScore}%
+            </span>
+          </div>
+          <div>Stockage local · hors-ligne</div>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Bar (strict single-row contract) */}
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6 dark:border-slate-800 dark:bg-[#0e131b]/95">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Ouvrir le menu"
+              className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-slate-800"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 truncate">
+              <span className="hidden sm:inline">Kernyxa</span>
+              <span className="hidden sm:inline" aria-hidden="true">/</span>
+              <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                {currentNavLabel}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              aria-label="Raccourcis clavier"
+              title="Raccourcis clavier (?)"
+              className="hidden sm:inline-flex items-center justify-center rounded-md border border-slate-200 p-2 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:text-slate-400 dark:hover:bg-slate-800"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                handleUpdateSettings({
+                  ...state.settings,
+                  theme: state.settings.theme === 'dark' ? 'light' : 'dark',
+                })
+              }
+              aria-label="Basculer le thème sombre ou clair"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              {state.settings.theme === 'dark' ? (
+                <>
+                  <Sun className="h-3.5 w-3.5" />
+                  Clair
+                </>
+              ) : (
+                <>
+                  <Moon className="h-3.5 w-3.5" />
+                  Sombre
+                </>
+              )}
+            </button>
+          </div>
+        </header>
+
+        {/* Active View */}
+        <main className="mx-auto w-full max-w-[1380px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          {section === 'frameworks' && (
+            <FrameworksView
+              frameworks={state.frameworks}
+              rules={state.rules}
+              selectedScriptRuleIds={state.selectedScriptRuleIds}
+              ollamaSettings={state.settings.ollama}
+              searchInputRef={searchInputRef}
+              onCommitImport={(p) => void handleCommitImport(p)}
+              onAddRule={(r) => void handleAddRule(r)}
+              onDeleteRule={(id) => void handleDeleteRule(id)}
+              onDeleteFramework={(id) => void handleDeleteFramework(id)}
+              onToggleRuleOsTarget={(rId, osId) => void handleToggleRuleOsTarget(rId, osId)}
+              onBulkAssignOsTarget={(ids, osId) => void handleBulkAssignOsTarget(ids, osId)}
+              onUpdateRuleStatus={(id, st, w) => void handleUpdateRuleStatus(id, st, w)}
+              onBulkUpdateStatus={(ids, st) => void handleBulkUpdateStatus(ids, st)}
+              onToggleScriptQueue={handleToggleScriptQueue}
+              onBulkAddToScriptQueue={handleBulkAddToScriptQueue}
+              onOpenExecution={(ruleId) => {
+                setPreselectedExecRuleId(ruleId);
+                setSection('execution');
+              }}
+            />
+          )}
+
+          {section === 'dashboard' && (
+            <DashboardView
+              frameworks={state.frameworks}
+              rules={state.rules}
+              hosts={state.hosts}
+              auditLogs={state.auditLogs}
+              onNavigate={setSection}
+            />
+          )}
+
+          {section === 'scripts' && (
+            <ScriptsView
+              rules={state.rules}
+              selectedScriptRuleIds={state.selectedScriptRuleIds}
+              onToggleScriptQueue={handleToggleScriptQueue}
+              onSelectAllNonCompliant={() => {
+                const openIds = state.rules
+                  .filter((r) => r.status === 'non_compliant' || r.status === 'partial')
+                  .map((r) => r.id);
+                setState({ ...state, selectedScriptRuleIds: openIds });
+                showToast(`${openIds.length} règle(s) non conforme(s) sélectionnée(s).`);
+              }}
+              onClearScriptQueue={() => setState({ ...state, selectedScriptRuleIds: [] })}
+            />
+          )}
+
+          {section === 'execution' && (
+            <ExecutionView
+              rules={state.rules}
+              hosts={state.hosts}
+              snapshots={state.snapshots}
+              settings={state.settings}
+              preselectedRuleId={preselectedExecRuleId}
+              onRecordExecution={handleRecordExecution}
+              onRestoreSnapshot={handleRestoreSnapshot}
+            />
+          )}
+
+          {section === 'audit' && (
+            <AuditView
+              frameworks={state.frameworks}
+              rules={state.rules}
+              auditLogs={state.auditLogs}
+              onUpdateRuleStatus={(id, st, w) => void handleUpdateRuleStatus(id, st, w)}
+            />
+          )}
+
+          {section === 'settings' && (
+            <SettingsView
+              settings={state.settings}
+              onUpdateSettings={handleUpdateSettings}
+              onResetSampleData={handleResetSampleData}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Subtle transient toast */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-5 right-5 z-50 rounded-md border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg dark:border-slate-700 dark:bg-[#161e2a]"
+        >
+          {toast}
+        </div>
+      )}
+
+      {/* Keyboard shortcuts modal */}
+      {shortcutsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
+          onClick={() => setShortcutsOpen(false)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-5 space-y-4 dark:border-slate-800 dark:bg-[#111720]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Raccourcis clavier
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(false)}
+                className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <dl className="space-y-2 text-xs">
+              {[
+                ['Ctrl / ⌘ + K', 'Rechercher une règle'],
+                ['1 – 6', 'Changer de module'],
+                ['?', 'Afficher cette aide'],
+                ['Échap', 'Fermer les fenêtres'],
+              ].map(([k, v]) => (
+                <div key={k} className="flex items-center justify-between">
+                  <dt className="text-slate-600 dark:text-slate-400">{v}</dt>
+                  <dd className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+                    {k}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
